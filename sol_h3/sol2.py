@@ -1,10 +1,10 @@
 """Inference bridge for the packaged SM120a Sol-Attn2 kernels."""
-import shutil
 import sys
 from threading import Lock
 
 import torch
 
+from .cuda_toolkit import find_nvcc
 from .provenance import SOL2_CONTRACT, verify_sol2_source
 
 _MOMENTS_LOCK = Lock()
@@ -32,8 +32,8 @@ class Full4:
         from .sparse import KernelUnavailable
         if sys.platform != "linux" or torch.cuda.get_device_capability(device) != (12, 0):
             raise KernelUnavailable("Sol-Attn2 requires Linux/WSL2 SM120a")
-        if not shutil.which("nvcc"):
-            raise KernelUnavailable("Sol-Attn2 requires nvcc on PATH")
+        if not find_nvcc():
+            raise KernelUnavailable("Sol-Attn2 requires nvcc")
         verify_sol2_source()
         from ._vendor.sol_attn2.sm120 import api
         with torch.cuda.device(device):

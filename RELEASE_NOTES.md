@@ -4,7 +4,7 @@
 
 In **Sol-H3 SOL Attention (Experimental)** select `sol_version=sol_attn2`. Start with `beta=1.35`, `dense_evaluations=1`, `dense_layers=2` and `qkv_chunk_size=4096`. Existing workflows retain original SOL. Krea 2 is unchanged.
 
-- Linux/WSL2, SM120 (RTX PRO 6000 Blackwell or RTX 5090), BF16, head dimension 128. Use PyTorch 2.10 or later and CUDA Toolkit 12.8 or later with `nvcc` on PATH and a compatible host compiler. The first call compiles the packaged CUDA sources. Missing nvcc or unsupported hardware delegates to inherited attention. Build and execution failures propagate.
+- Linux/WSL2, SM120 (RTX PRO 6000 Blackwell or RTX 5090), BF16, head dimension 128. Use PyTorch 2.10 or later and CUDA Toolkit 12.8 or later with `nvcc` and a compatible host compiler. The first call compiles the packaged CUDA sources. Discovery checks PATH, CUDA_HOME, CUDA_PATH, the Python environment, /usr/local/cuda, NVIDIA's Python CUDA 13 compiler package and versioned Linux toolkit directories. If no compiler is found, the node warns and selects original SOL with its existing tau before installing the model patch. Unsupported calls use inherited attention. Build and execution failures propagate.
 - Higher `beta` generally skips more blocks. This is a fixed threshold, with no guaranteed sparsity. Even fully selected FP4 blocks introduce error. `tau` still controls original SOL on weighted and partitioned routes. The existing dense warmup and native prefix-query backfill stay in place.
 - Check `sol_attn2_calls` in the sampling summary for actual use. GPU latency, peak VRAM and decoded video quality require validation.
 

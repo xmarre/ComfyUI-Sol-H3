@@ -24,7 +24,7 @@
       "upstream_sha256": "11415dd66bb3cf39116745bc2ee2df09a32c5fc7b0e5e599c32b52ffd181fd61"
     },
     "sm120/build.py": {
-      "packaged_sha256": "47957710b8034c2427fc1590a7bfee4c18633bdeb51a3640673bb9699c913819",
+      "packaged_sha256": "b37ea3bca3e93685ec6d80a013de61bf95e8736aceea3740127584fc6000d30c",
       "upstream_sha256": "0200e2dc994c7390575e7fa3afd8d31bc73a8274eac9859b91e196b7f7ed46cf"
     },
     "sm120/core.cu": {

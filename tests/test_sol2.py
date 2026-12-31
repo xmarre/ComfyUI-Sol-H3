@@ -44,7 +44,7 @@ def test_admission(monkeypatch):
     with pytest.raises(sparse.KernelUnavailable, match="SM120a"):
         sol2.Full4(0, 1.35)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _: (12, 0))
-    monkeypatch.setattr(sol2.shutil, "which", lambda _: None)
+    monkeypatch.setattr(sol2, "find_nvcc", lambda: None)
     with pytest.raises(sparse.KernelUnavailable, match="nvcc"):
         sol2.Full4(0, 1.35)
 
@@ -181,3 +181,21 @@ def test_sm120_structured_dense_parity():
     ref = F.scaled_dot_product_attention(*(x.transpose(1, 2) for x in (q, k, v))).transpose(1, 2)
     assert sparse.error_metrics(got, ref)["rel_l2"] < 0.12
     assert F.cosine_similarity(got.float().flatten(), ref.float().flatten(), dim=0) > .99
+
+
+def test_toolkit_discovery_and_policy(monkeypatch, tmp_path, caplog):
+    from sol_h3 import cuda_toolkit, runtime
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setenv("CUDA_HOME", str(tmp_path))
+    compiler = tmp_path / "bin" / "nvcc"
+    compiler.parent.mkdir()
+    compiler.touch(mode=0o755)
+    assert cuda_toolkit.find_nvcc() == str(compiler)
+    assert runtime._resolve_compiler(CFG) is CFG
+    monkeypatch.setattr(cuda_toolkit, "_roots", lambda: ())
+    effective = runtime._resolve_compiler(replace(CFG, beta=2.0, tau=0.7))
+    assert effective == Config(backend="sol", tau=0.7)
+    assert effective.metadata() == Config(backend="sol", tau=0.7).metadata()
+    assert "Using original SOL" in caplog.text
+    monkeypatch.setenv("PATH", str(compiler.parent))
+    assert runtime._resolve_compiler(CFG) is CFG

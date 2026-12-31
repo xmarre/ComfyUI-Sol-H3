@@ -882,10 +882,25 @@ def merge_config(old, new):
     return replace(policy, exact=old.exact or new.exact)
 
 
+def _resolve_compiler(config):
+    # Resolve before installing any wrappers. The selected kernel, grouped
+    # producer and Spectrum history must all describe the same effective policy.
+    if config.sol_version == "sol_attn2":
+        from .cuda_toolkit import find_nvcc
+        compiler = find_nvcc()
+        if compiler is None:
+            log.warning("Sol-H3: Sol-Attn2 requested but nvcc was not found. Using original SOL "
+                        "with tau=%s. Set CUDA_HOME to the CUDA toolkit root and restart ComfyUI.", config.tau)
+            return replace(config, sol_version="sol", beta=1.35)
+        log.info("Sol-H3 Sol-Attn2 compiler=%s", compiler)
+    return config
+
+
 def install(model, config):
     from comfy.ldm.minimax.model import MiniMaxH3Model
     from comfy.patcher_extension import WrappersMP
 
+    config = _resolve_compiler(config)
     inner = model.get_model_object("diffusion_model")
     if not isinstance(inner, MiniMaxH3Model) or not len(inner.blocks):
         raise RuntimeError("Sol-H3 requires a native ComfyUI MiniMaxH3 MODEL")

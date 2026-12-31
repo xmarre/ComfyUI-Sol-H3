@@ -24,8 +24,8 @@ def verify():
             raise RuntimeError(f"Full4 SM120a source mismatch in {name}")
 
 
-def compile_binary(source, dest):
-    args = ["nvcc", "-std=c++17", "-gencode=arch=compute_120a,code=sm_120a", "-O3", "-lineinfo",
+def compile_binary(source, dest, compiler):
+    args = [compiler, "-std=c++17", "-gencode=arch=compute_120a,code=sm_120a", "-O3", "-lineinfo",
             "--shared", "-Xcompiler=-fPIC", "--ptxas-options=-v", "-I", str(SOURCE),
             str(source), "-o", str(dest)]
     proc = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -42,7 +42,12 @@ def resolve(name):
     if name not in ("prep", "core", "dense_core"):
         raise ValueError(name)
     verify()
-    digest = hashlib.sha256(subprocess.check_output(["nvcc", "--version"]))
+    from ....cuda_toolkit import find_nvcc
+    compiler = find_nvcc()
+    if compiler is None:
+        raise RuntimeError("Sol-Attn2 CUDA compiler disappeared before build")
+    digest = hashlib.sha256(subprocess.check_output([compiler, "--version"]))
+    digest.update(os.fsencode(compiler))
     digest.update(Path(__file__).read_bytes())
     for key, value in sorted(NATIVE.items()):
         digest.update((key + value).encode())
@@ -56,6 +61,6 @@ def resolve(name):
             return path, "", []
         with TemporaryDirectory(dir=folder) as tmp:
             temp = Path(tmp) / path.name
-            log, command = compile_binary(SOURCE / (name + ".cu"), temp)
+            log, command = compile_binary(SOURCE / (name + ".cu"), temp, compiler)
             temp.replace(path)
     return path, log, command
