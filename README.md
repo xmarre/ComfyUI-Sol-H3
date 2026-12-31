@@ -1,5 +1,17 @@
 # ComfyUI-Sol-H3
 
+## Experimental Sol-Attn2 for MiniMax-H3
+
+In **Sol-H3 SOL Attention (Experimental)** select `sol_version=sol_attn2`. Start with `beta=1.35`, `dense_evaluations=1`, `dense_layers=2` and `qkv_chunk_size=4096`. Existing workflows retain original SOL. Krea 2 is unchanged.
+
+- Linux/WSL2, SM120 (RTX PRO 6000 Blackwell or RTX 5090), BF16, head dimension 128. Use PyTorch 2.10 or later and CUDA Toolkit 12.8 or later with `nvcc` on PATH and a compatible host compiler. The first call compiles the packaged CUDA sources. Missing nvcc or unsupported hardware delegates to inherited attention. Build and execution failures propagate.
+- Higher `beta` generally skips more blocks. This is a fixed threshold, with no guaranteed sparsity. Even fully selected FP4 blocks introduce error. `tau` still controls original SOL on weighted and partitioned routes. The existing dense warmup and native prefix-query backfill stay in place.
+- Check `sol_attn2_calls` in the sampling summary for actual use. GPU latency, peak VRAM and decoded video quality require validation.
+
+The [NVIDIA SM120a kernel](https://github.com/NVlabs/Sana/tree/03bd0029455e1295cd9055352c7ea67bc2adfb9d/techniques/sparse_backends/sol_attn2) uses raster ordering. Streamed chunks must be multiples of 128, or set the chunk size to zero for native projection. Each stream packs K/V once and retains FP4 buffers alongside BF16 K/V. Noncontiguous inputs can require additional copies. Grouped VDN uses its indexed gather and preserves the trained linear complement. A Q128 tile selects the union of both Q64 neighbor ranges. The original CuTe summary fusion does not apply to FP4.
+
+The FP4 all-selected check rejects nonfinite results, relative L2 error ≥ 1 and catastrophic peak errors. This detects gross failures only. Original SOL retains its stricter BF16 check. For a matched comparison, hold seed, prompt, references, schedule and dense settings fixed. Exclude first-use compilation, record actual evaluations and forecasts, and compare warm sampler time, peak VRAM, motion and continuation seams. Run `python -m pytest -q tests/test_sol2.py -m gpu` on SM120 for dense parity, mapped tail and streamed-origin checks.
+
 ## v0.1.11 — coordinated release (17 October 2026)
 
 Sol #41 fuses grouped VDN K/V preparation, preserves BF16 short-gather numerical semantics and bounds activation lifetimes. Pair it with **VDN-H3-Plus v1.5.10**, **Flow-Aligned Regenerate v0.3.14**, and **H3 Continuum-Plus v3.4.9**. The selected Sol path keeps the trained VDN linear complement active (550/550 in owner two-chunk traces) and logged 8,800 grouped K/V fusions. Owner SM120 producer-only medians improved ~24%; no matching overall-generation speedup or Sol-versus-Core same-work claim is implied. Windows native lacks these custom kernels. See [grouped attention](docs/GROUPED_ATTENTION.md), [memory policy](docs/MEMORY.md) and [release notes](RELEASE_NOTES.md).
