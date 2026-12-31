@@ -27,7 +27,7 @@ class SolH3Experimental:
                 "optional": {"qkv_chunk_size": ("INT", {"default": 4096, "min": 0, "max": 65536, "step": 64,
                     "tooltip": "Bound native H3 QKV projection rows; retain BF16 K/V and recompute Q. 0 uses the full native projection. Foreign attention owners retain their execution path."}),
                     "sol_version": (["sol", "sol_attn2"], {"default": "sol",
-                        "tooltip": "sol_attn2 uses FP4 on Linux/WSL2 SM120 with nvcc. Weighted and partitioned routes retain SOL."}),
+                        "tooltip": "sol_attn2 may introduce visible artifacts. It uses FP4 on Linux/WSL2 SM120 with nvcc. Weighted and partitioned routes retain SOL."}),
                     "beta": ("FLOAT", {"default": 1.35, "min": 0.0, "max": 4.0, "step": 0.05,
                         "tooltip": "Sol-Attn2 only. Higher beta skips more blocks. tau controls original SOL only."})}}
 

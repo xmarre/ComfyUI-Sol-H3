@@ -58,6 +58,8 @@ def test_alignment():
 def test_bridge(monkeypatch):
     calls = []
 
+    corrupt = False
+
     class Stub:
         contract = SOL2_CONTRACT
 
@@ -73,7 +75,10 @@ def test_bridge(monkeypatch):
             if kw["sink_tokens"] == k.size(1):
                 return F.scaled_dot_product_attention(
                     *(x.transpose(1, 2) for x in (q, k, v))).transpose(1, 2)
-            return torch.full_like(q, 9)
+            if corrupt:
+                return torch.full_like(q, 9)
+            return F.scaled_dot_product_attention(
+                *(x.transpose(1, 2) for x in (q, k, v))).transpose(1, 2) * 0.75
 
     monkeypatch.setattr(sol2, "Full4", Stub)
     state = Request(CFG)
@@ -86,15 +91,23 @@ def test_bridge(monkeypatch):
         stream.query_start = start
         out = sparse.attention(q[:, :, start:start+128], k, v, 3, CFG, state,
                                query_start=start, kv_workspace=stream)
-        if not start:
-            assert (out[:, :3] != 9).all() and (out[:, 3:] == 9).all()
-        else:
-            assert (out == 9).all()
+        ref = F.scaled_dot_product_attention(q[:, :, start:start+128], k, v).transpose(1, 2).contiguous()
+        ref[:, 0 if start else 3:] *= 0.75
+        assert torch.equal(out, ref.flatten(2))
     assert calls[-1]["query_start"] == 128
     assert all(c["prepared_kv"] is stream.prepared_kv for c in calls[2:])
     assert calls[0]["prepared_kv"] is not stream.prepared_kv
     assert state.sol2_calls == 3 and len(state.gates) == 3
     assert state.kernel is None
+    assert [r["sample_rows"] for r in state.gates] == [128, 125, 3]
+    assert all(r["sample_all_selected"]["rel_l2"] == 0 for r in state.gates)
+    assert all(abs(r["sample_sparse"]["rel_l2"] - 0.25) < 0.01 for r in state.gates)
+    corrupt = True
+    failed = Request(CFG)
+    monkeypatch.setattr(sparse, "GATE_QUERY_CHUNK_SIZE", 128)
+    with pytest.raises(RuntimeError, match="sparse output check failed"):
+        sparse.attention(q.repeat(1, 1, 4, 1), k, v, 3, CFG, failed)
+    assert not failed.sparse_verified and not failed.gates
 
     def original(q, k, v, **kw):
         assert kw["key_bias"] is not None

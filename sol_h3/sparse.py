@@ -368,6 +368,7 @@ def attention(q, k, v, prefix, config, state, dense_attention=None,
         key = (kernel.contract, key)
     calibrating = key not in state.sparse_verified
     gate_started = time.perf_counter() if calibrating else None
+    prefix_queries = min(q.shape[2], max(0, prefix - query_start))
     if calibrating:
         from .memory_profile import mark, storage_bytes
         mark("arithmetic_gate_enter", q_rows=q.shape[2], kv_rows=k.shape[2])
@@ -380,6 +381,16 @@ def attention(q, k, v, prefix, config, state, dense_attention=None,
                 and callable(getattr(kernel, "prepare_kv", None))):
             streamed_kwargs["prepared_kv"] = kernel.prepare_kv(kb, vb)
         accumulator = ErrorAccumulator(q.device) if q.shape[2] > gate_rows else None
+        # Compare routing and quantization on identical rows. Clone only the
+        # reference slices so views cannot pin entire dense output chunks.
+        samples = []
+        windows = []
+        if full4 and prefix_queries < q.shape[2]:
+            first = prefix_queries
+            count = q.shape[2] - first
+            windows = ([(first, q.shape[2])] if count <= 384 else
+                       [(i, i + 128) for i in (first, first + (count - 128) // 2, q.shape[2] - 128)])
+            selected = ErrorAccumulator(q.device)
         for start in range(0, q.shape[2], gate_rows):
             stop = min(start + gate_rows, q.shape[2])
             gate_kw = dict(streamed_kwargs)
@@ -396,6 +407,13 @@ def attention(q, k, v, prefix, config, state, dense_attention=None,
                 metrics = error_metrics(got, want)
             else:
                 accumulator.add(got, want)
+            for left, right in windows:
+                lo, hi = max(start, left), min(stop, right)
+                if lo < hi:
+                    rows = slice(lo - start, hi - start)
+                    ref = want[:, rows].clone()
+                    selected.add(got[:, rows], ref)
+                    samples.append((lo, hi, ref))
             del got, want
         if accumulator is not None:
             metrics = _metrics_from_statistics(accumulator.statistics())
@@ -403,8 +421,7 @@ def attention(q, k, v, prefix, config, state, dense_attention=None,
         gate_wall_s = time.perf_counter() - gate_started
         if not (gate_passes(metrics) if full4 else arithmetic_gate_passes(metrics)):
             raise RuntimeError(f"SOL all-selected arithmetic gate failed: {metrics}")
-        state.sparse_verified.add(key)
-        state.gates.append({
+        receipt = {
             "shape": list(q.shape),
             "kv_shape": list(k.shape),
             "backend": getattr(kernel, "backend_name", "test_substitute"),
@@ -419,7 +436,7 @@ def attention(q, k, v, prefix, config, state, dense_attention=None,
             "gate_query_chunk_size": gate_rows,
             "query_start": query_start,
             **metrics,
-        })
+        }
 
     if exact_k_blocks is None:
         sink_start, sink_tokens = 0, prefix
@@ -433,7 +450,18 @@ def attention(q, k, v, prefix, config, state, dense_attention=None,
         mapped_neighbor_intervals=mapped_neighbor_intervals,
         **streamed_kwargs,
     )
-    prefix_queries = min(q.shape[2], max(0, prefix - query_start))
+    if calibrating:
+        if samples:
+            routed = ErrorAccumulator(q.device)
+            for lo, hi, ref in samples:
+                routed.add(out[:, lo:hi], ref)
+            receipt["sample_rows"] = sum(hi - lo for lo, hi, _ in samples)
+            receipt["sample_all_selected"] = _metrics_from_statistics(selected.statistics())
+            receipt["sample_sparse"] = _metrics_from_statistics(routed.statistics())
+            if not gate_passes(receipt["sample_sparse"]):
+                raise RuntimeError(f"Sol-Attn2 sparse output check failed: {receipt}")
+        state.sparse_verified.add(key)
+        state.gates.append(receipt)
     if prefix_queries and recompute_prefix_queries:
         out[:, :prefix_queries] = _dense_reference(
             q[:, :, :prefix_queries], k, v, dense_attention, key_bias=key_bias
