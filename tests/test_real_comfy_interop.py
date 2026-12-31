@@ -347,3 +347,38 @@ def test_real_modelpatcher_vdn_v4_object_patch_reaches_sol(monkeypatch):
         sol.unpatch_model(unpatch_weights=False)
         for handle in reversed(adapter_handles):
             handle.remove()
+
+
+def test_vdn_bounded_core_bypass_chain(monkeypatch):
+    monkeypatch.syspath_prepend(comfy_path)
+    import comfy.cli_args
+    comfy.cli_args.args.cpu = True
+    from comfy.weight_adapter import BypassForwardHook, LoRAAdapter
+    from sol_h3 import streamed
+
+    torch.manual_seed(47)
+    layer = torch.nn.Linear(32, 384, bias=False, dtype=torch.bfloat16)
+    x = torch.randn(259, 32, dtype=torch.bfloat16)
+    chain = []
+    with torch.inference_mode():
+        baseline = layer(x)
+        for scale in (.3, -.75):
+            adapter = LoRAAdapter(set(), (torch.randn(384, 4), torch.randn(4, 32), 2., None, None, None))
+            hook = BypassForwardHook(layer, adapter, scale)
+            hook.inject()
+            chain.append(hook)
+        assert streamed._vdn_linear_lora_chain(layer)
+        expected = layer(x)
+        assert not torch.equal(expected, baseline)
+        carriers = streamed.vdn_project_qkv(layer, x, 1, 128, 128)
+        assert torch.equal(torch.cat(carriers, dim=-1).flatten(1), expected)
+        assert layer.forward.__self__ is chain[-1]
+        with monkeypatch.context() as m:
+            m.setattr(chain[0], "original_forward", layer.forward)
+            assert not streamed._vdn_linear_lora_chain(layer)
+        with monkeypatch.context() as m:
+            m.setattr(chain[0].adapter, "h", lambda x, y: y.mean(0))
+            assert not streamed._vdn_linear_lora_chain(layer)
+        for hook in reversed(chain):
+            hook.eject()
+        assert torch.equal(layer(x), baseline)
