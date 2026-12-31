@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "comfyui-sol-h3"
-version = "0.1.12"
+version = "0.1.13"
 description = "Native ComfyUI MiniMax-H3 exact runtime and composable Sana Sol-Attn integration"
 requires-python = ">=3.10"
 license = {text = "GPL-3.0-or-later"}
@@ -28,7 +28,7 @@ Documentation = "https://github.com/xmarre/ComfyUI-Sol-H3#readme"
 include = ["sol_h3*"]
 
 [tool.setuptools.package-data]
-sol_h3 = ["native_manifest.json", "sol_manifest.json", "_vendor/LICENSE.*", "_vendor/*.json", "_vendor/sol_attn/THIRD_PARTY_NOTICES.md", "_vendor/sol_attn/sm100/LICENSE.flash-attention"]
+sol_h3 = ["sol2_manifest.json", "_vendor/sol_attn2/NOTICE.md", "_vendor/sol_attn2/sm120/*.cu", "_vendor/sol_attn2/sm120/*.cuh", "_vendor/sol_attn2/sm120/NOTICE.md", "native_manifest.json", "sol_manifest.json", "_vendor/LICENSE.*", "_vendor/*.json", "_vendor/sol_attn/THIRD_PARTY_NOTICES.md", "_vendor/sol_attn/sm100/LICENSE.flash-attention"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
