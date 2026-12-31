@@ -307,7 +307,19 @@ def attention(q, k, v, prefix, config, state, dense_attention=None,
         raise RuntimeError("weighted SOL routing metadata was supplied without key_bias")
 
     kernel_loader_s = 0.0
-    if state.kernel is None:
+    full4 = getattr(config, "sol_version", "sol") == "sol_attn2" and key_bias is None
+    if getattr(state, "kernel_device", None) is not None and q.device != state.kernel_device:
+        raise RuntimeError("SOL compute device changed within a sampling request")
+    if full4:
+        from .sol2 import Full4, gate_passes, packed_input
+        if query_start % 128:
+            raise RuntimeError("Sol-Attn2 requires a Q128-aligned origin")
+        if state.sol2_kernel is None:
+            started = time.perf_counter()
+            state.sol2_kernel = Full4(q.device, config.beta)
+            state.kernel_device = q.device
+            kernel_loader_s = time.perf_counter() - started
+    elif state.kernel is None:
         failure = getattr(state, "kernel_failure", None)
         if failure:
             raise KernelUnavailable(failure)
@@ -319,21 +331,27 @@ def attention(q, k, v, prefix, config, state, dense_attention=None,
             raise KernelUnavailable(str(exc)) from exc
         kernel_loader_s = time.perf_counter() - started
         state.kernel_device = q.device
-    elif q.device != state.kernel_device:
-        raise RuntimeError("SOL compute device changed within a sampling request")
 
+    kernel = state.sol2_kernel if full4 else state.kernel
     qb, kb, vb = (x.transpose(1, 2) for x in (q, k, v))
     if any(x.stride(-1) != 1 for x in (qb, kb, vb)):
         raise RuntimeError("SOL BTHD bridge requires a contiguous head dimension")
     streamed_kwargs = {}
     from .grouped_kv import current as current_grouped_kv
     grouped_prepared = current_grouped_kv(kb, vb)
-    if grouped_prepared is not None:
+    materialized = 0
+    if full4:
+        materialized = sum(x.numel() * x.element_size() for x in (qb, kb, vb)
+                           if not x.is_contiguous() or x.data_ptr() % 16)
+        qb, kb, vb = (packed_input(x) for x in (qb, kb, vb))
+        if kv_workspace is None:
+            streamed_kwargs["prepared_kv"] = kernel.prepare_kv(kb, vb)
+    elif grouped_prepared is not None:
         streamed_kwargs["prepared_kv"] = grouped_prepared
     if kv_workspace is not None:
         kv_workspace.check(q, k, v)
         if kv_workspace.prepared_kv is None:
-            kv_workspace.prepared_kv = state.kernel.prepare_kv(kb, vb)
+            kv_workspace.prepared_kv = kernel.prepare_kv(kb, vb)
         streamed_kwargs["prepared_kv"] = kv_workspace.prepared_kv
     if query_start:
         streamed_kwargs["query_start"] = query_start
@@ -346,8 +364,11 @@ def attention(q, k, v, prefix, config, state, dense_attention=None,
     # chunks share one layout. Reusing a compile shape must not sample only
     # the first chunk of the original full query sequence.
     key = (q.device, q.dtype, layout_key, calibration_identity, mapped_identity, query_start)
+    if full4:
+        key = (kernel.contract, key)
     calibrating = key not in state.sparse_verified
     gate_started = time.perf_counter() if calibrating else None
+    prefix_queries = min(q.shape[2], max(0, prefix - query_start))
     if calibrating:
         from .memory_profile import mark, storage_bytes
         mark("arithmetic_gate_enter", q_rows=q.shape[2], kv_rows=k.shape[2])
@@ -357,16 +378,26 @@ def attention(q, k, v, prefix, config, state, dense_attention=None,
         # so restrict its query side to one M64 tile independently of producer size.
         gate_rows = GATE_QUERY_CHUNK_SIZE if key_bias is None else BLOCK_SIZE
         if (q.shape[2] > gate_rows and "prepared_kv" not in streamed_kwargs
-                and callable(getattr(state.kernel, "prepare_kv", None))):
-            streamed_kwargs["prepared_kv"] = state.kernel.prepare_kv(kb, vb)
+                and callable(getattr(kernel, "prepare_kv", None))):
+            streamed_kwargs["prepared_kv"] = kernel.prepare_kv(kb, vb)
         accumulator = ErrorAccumulator(q.device) if q.shape[2] > gate_rows else None
+        # Compare routing and quantization on identical rows. Clone only the
+        # reference slices so views cannot pin entire dense output chunks.
+        samples = []
+        windows = []
+        if full4 and prefix_queries < q.shape[2]:
+            first = prefix_queries
+            count = q.shape[2] - first
+            windows = ([(first, q.shape[2])] if count <= 384 else
+                       [(i, i + 128) for i in (first, first + (count - 128) // 2, q.shape[2] - 128)])
+            selected = ErrorAccumulator(q.device)
         for start in range(0, q.shape[2], gate_rows):
             stop = min(start + gate_rows, q.shape[2])
             gate_kw = dict(streamed_kwargs)
             if query_start + start:
                 gate_kw["query_start"] = query_start + start
             mapping = None if mapped_neighbor_intervals is None else mapped_neighbor_intervals[start // 64:(stop + 63) // 64]
-            got = state.kernel(
+            got = kernel(
                 qb[:, start:stop], kb, vb, tau=config.tau, thresh_type="diag", kv_splits=1,
                 sink_start=0, sink_tokens=kb.shape[1], key_bias=key_bias,
                 mapped_neighbor_intervals=mapping, **gate_kw,
@@ -376,30 +407,36 @@ def attention(q, k, v, prefix, config, state, dense_attention=None,
                 metrics = error_metrics(got, want)
             else:
                 accumulator.add(got, want)
+            for left, right in windows:
+                lo, hi = max(start, left), min(stop, right)
+                if lo < hi:
+                    rows = slice(lo - start, hi - start)
+                    ref = want[:, rows].clone()
+                    selected.add(got[:, rows], ref)
+                    samples.append((lo, hi, ref))
             del got, want
         if accumulator is not None:
             metrics = _metrics_from_statistics(accumulator.statistics())
         mark("arithmetic_gate_statistics_done", q_rows=q.shape[2], kv_rows=k.shape[2])
         gate_wall_s = time.perf_counter() - gate_started
-        if not arithmetic_gate_passes(metrics):
+        if not (gate_passes(metrics) if full4 else arithmetic_gate_passes(metrics)):
             raise RuntimeError(f"SOL all-selected arithmetic gate failed: {metrics}")
-        state.sparse_verified.add(key)
-        state.gates.append({
+        receipt = {
             "shape": list(q.shape),
             "kv_shape": list(k.shape),
-            "backend": getattr(state.kernel, "backend_name", "test_substitute"),
+            "backend": getattr(kernel, "backend_name", "test_substitute"),
             "mapped_neighbor_abi": mapped_enabled,
-            "mapped_abi_version": MAPPED_ABI_VERSION,
+            "mapped_abi_version": kernel.contract if full4 else MAPPED_ABI_VERSION,
             "kernel_loader_s": kernel_loader_s,
             "gate_wall_s": gate_wall_s,
-            "materialized_qkv_bytes": 0,
+            "materialized_qkv_bytes": materialized,
             "bthd_qkv_bytes": sum(x.numel() * x.element_size() for x in (qb, kb, vb)),
             "qkv_storage_bytes": storage_bytes(qb, kb, vb),
             "bthd_strides": [list(x.stride()) for x in (qb, kb, vb)],
             "gate_query_chunk_size": gate_rows,
             "query_start": query_start,
             **metrics,
-        })
+        }
 
     if exact_k_blocks is None:
         sink_start, sink_tokens = 0, prefix
@@ -407,16 +444,29 @@ def attention(q, k, v, prefix, config, state, dense_attention=None,
         sink_start = min(k.shape[2], exact_k_blocks[0] * BLOCK_SIZE)
         sink_end = min(k.shape[2], exact_k_blocks[1] * BLOCK_SIZE)
         sink_tokens = max(0, sink_end - sink_start)
-    out = state.kernel(
+    out = kernel(
         qb, kb, vb, tau=config.tau, thresh_type="diag", kv_splits=1,
         sink_start=sink_start, sink_tokens=sink_tokens, key_bias=key_bias,
         mapped_neighbor_intervals=mapped_neighbor_intervals,
         **streamed_kwargs,
     )
-    prefix_queries = min(q.shape[2], max(0, prefix - query_start))
+    if calibrating:
+        if samples:
+            routed = ErrorAccumulator(q.device)
+            for lo, hi, ref in samples:
+                routed.add(out[:, lo:hi], ref)
+            receipt["sample_rows"] = sum(hi - lo for lo, hi, _ in samples)
+            receipt["sample_all_selected"] = _metrics_from_statistics(selected.statistics())
+            receipt["sample_sparse"] = _metrics_from_statistics(routed.statistics())
+            if not gate_passes(receipt["sample_sparse"]):
+                raise RuntimeError(f"Sol-Attn2 sparse output check failed: {receipt}")
+        state.sparse_verified.add(key)
+        state.gates.append(receipt)
     if prefix_queries and recompute_prefix_queries:
         out[:, :prefix_queries] = _dense_reference(
             q[:, :, :prefix_queries], k, v, dense_attention, key_bias=key_bias
         )
+    if full4:
+        state.sol2_calls += 1
     state.sparse_calls += 1
     return out.reshape(1, q.shape[2], -1)
