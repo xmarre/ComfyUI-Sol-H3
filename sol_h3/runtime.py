@@ -74,6 +74,8 @@ class Request:
     dense_attention_backends: set = field(default_factory=set)
     gates: list = field(default_factory=list)
     kernel: object = None
+    sol2_kernel: object = None
+    sol2_calls: int = 0
     kernel_device: object = None
     partitioned_kernel_compile_calls: int = 0
     partitioned_kernel_compile_cache_hits: int = 0
@@ -115,7 +117,10 @@ class SamplingWrapper:
                         **self.config.metadata(),
                         "actual_evaluations": state.evaluations,
                         "sol_eligible_calls": state.eligible_calls,
-                        "sol_backend": getattr(state.kernel, "backend_name", None),
+                        "sol_backend": getattr(state.sol2_kernel or state.kernel, "backend_name", None),
+                        "sol_attn2_calls": state.sol2_calls,
+                        "sol_attn2_source_verified": state.sol2_kernel is not None,
+                        "sol_original_backend": getattr(state.kernel, "backend_name", None),
                         "sol_source_tree_verified": getattr(state.kernel, "source_tree_verified", False),
                         "sparse_calls": state.sparse_calls,
                         "streamed_blocks": state.streamed_blocks,
@@ -767,10 +772,11 @@ class BlockPatch:
                     state.vdn_rectangular_sol_calls += 1
                 state.vdn_local_sol_calls += 1
                 state.vdn_mapped_sol_calls += 1
-                from .provenance import CONTRACT
+                from .provenance import CONTRACT, SOL2_CONTRACT
                 record(
                     "vdn_local_sol_mapped_v1",
-                    fields=mapped_receipt_fields(descriptor, kernel_contract=CONTRACT),
+                    fields=mapped_receipt_fields(descriptor, kernel_contract=(
+                        SOL2_CONTRACT if config.sol_version == "sol_attn2" else CONTRACT)),
                 )
                 return result
 
@@ -790,7 +796,7 @@ class BlockPatch:
             # never mutates it, including native-fallback branches. Unknown
             # third-party providers receive the old isolated gather.
             from .grouped_kv import execute as grouped_kv_execute
-            if not warmup:
+            if not warmup and config.sol_version == "sol":
                 vdn_provider_v4.grouped_kv_v1 = grouped_kv_execute
             vdn_provider_v4._vdn_readonly_query_contract_v1 = True
             options[VDN_KEY_V4] = vdn_provider_v4
@@ -886,7 +892,7 @@ def install(model, config):
     options = model.model_options.get("transformer_options", {})
     reapplied = KEY in options
     if reapplied:
-        old = Config(**{name: options[KEY][name] for name in Config.__dataclass_fields__})
+        old = Config(**{name: options[KEY][name] for name in Config.__dataclass_fields__ if name in options[KEY]})
         config = merge_config(old, config)
     cloned = model.clone()
     to = cloned.model_options["transformer_options"]
