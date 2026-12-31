@@ -27,3 +27,11 @@ The pinned upstream source identity and original hashes remain unchanged; packag
 files are not claimed to be byte-equivalent upstream source. The reproducible
 functional diff is tools/rectangular_sm120.patch.
 See sol_h3/sol_manifest.json for original and packaged hashes.
+
+Sol-Attn2 SM120a is adapted from NVlabs/Sana, sol-engine, revision
+03bd0029455e1295cd9055352c7ea67bc2adfb9d, techniques/sparse_backends/sol_attn2.
+The Apache-2.0 license and upstream notices are included under sol_h3/_vendor.
+The local package initializer isolates SM120. Changes in core.cu, prep.cu,
+api.py and build.py implement mapped K64 selection, global query origins,
+packed K/V reuse and corresponding ABI and source digest updates.
+See sol_h3/sol2_manifest.json for original and packaged file digests.

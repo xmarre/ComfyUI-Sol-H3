@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.1.13
+
+- Support bounded VDN QKV projection under plain Core linear LoRA bypass chains on the Sol-Attn2 path.
+
+- Add opt-in SM120a Sol-Attn2 for BF16 MiniMax-H3 with fixed beta, streamed packed K/V reuse, grouped VDN neighbor routing and separate backend telemetry. Weighted and partitioned calls retain their existing implementations.
+
 ## v0.1.12 — 2026-11-12
 
 - PR #44: add an opt-in experimental native Krea 2 Sol-Attn MODEL patch. FP16 routes through ComfyUI Kitchen without BF16 conversion; BF16 retains Sana CuTe. Preserve text-prefix protection, inherited dense owner, reference-image fallback and backend-scoped safety gates.
