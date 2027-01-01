@@ -70,6 +70,26 @@ def projection_owner_types(projection):
             "forward": getattr(forward, "__qualname__", name(forward))}
 
 
+def _core_adapter_h(adapter, owner):
+    """Allow Flow's operation counter without accepting arbitrary decorators."""
+    method = getattr(adapter.h, "__func__", None)
+    if method is None:
+        return False
+    if method.__globals__ is vars(owner):
+        return True
+    # update_wrapper changes __module__ and __qualname__, but the executing
+    # code and closure still belong to the lifecycle observer.
+    if (getattr(method, "__h3_lifecycle_wrapped__", False) is not True
+            or method.__code__.co_qualname != "_adapter_calls.<locals>.factory.<locals>.wrapped"
+            or not method.__globals__.get("__name__", "").endswith("h3_flow_regenerate.lifecycle_trace")):
+        return False
+    original = getattr(method, "__wrapped__", None)
+    cells = dict(zip(method.__code__.co_freevars, method.__closure__ or ()))
+    return (getattr(original, "__globals__", None) is vars(owner)
+            and getattr(original, "__qualname__", "") == type(adapter).__qualname__ + ".h"
+            and "original" in cells and cells["original"].cell_contents is original)
+
+
 def _vdn_linear_lora_chain(projection):
     """Recognize Core's plain row-local linear adapters without detaching them."""
     try:
@@ -92,7 +112,7 @@ def _vdn_linear_lora_chain(projection):
         owner = {lora.LoRAAdapter: lora, lokr.LoKrAdapter: lokr}.get(type(adapter))
         if (owner is None or adapter.is_conv
                 or {"h", "g", "bypass_forward", "supports_bypass"} & vars(adapter).keys()
-                or getattr(adapter.h, "__globals__", None) is not vars(owner)
+                or not _core_adapter_h(adapter, owner)
                 or getattr(adapter.g, "__globals__", None) is not vars(base)
                 or not any(getattr(adapter.bypass_forward, "__globals__", None) is vars(mod)
                            for mod in (base, owner))
