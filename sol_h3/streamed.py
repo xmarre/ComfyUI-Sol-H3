@@ -57,6 +57,75 @@ def _vdn_rowwise_post_hooks_supported(projection):
     return all(type(hook) is _PostForwardLoRA for hook in projection._forward_hooks.values())
 
 
+def projection_owner_types(projection):
+    """Report only type names. Never retain modules or evaluate adapter properties."""
+    def name(obj):
+        cls = type(obj)
+        return f"{cls.__module__}.{cls.__qualname__}"
+
+    forward = projection.forward
+    owner = getattr(forward, "__self__", None)
+    adapter = getattr(owner, "__dict__", {}).get("adapter")
+    return {"projection": name(projection), "owner": name(owner), "adapter": name(adapter),
+            "forward": getattr(forward, "__qualname__", name(forward))}
+
+
+def _vdn_linear_lora_chain(projection):
+    """Recognize Core's plain row-local linear adapters without detaching them."""
+    try:
+        from comfy.weight_adapter import base, bypass, lora, lokr
+    except ImportError:
+        return False
+
+    forward = projection.forward
+    seen = set()
+    while getattr(forward, "__self__", None) is not projection:
+        hook = getattr(forward, "__self__", None)
+        if (type(hook) is not bypass.BypassForwardHook or id(hook) in seen
+                or hook.module is not projection
+                or getattr(forward, "__func__", None) is not bypass.BypassForwardHook._bypass_forward
+                or getattr(forward, "__globals__", None) is not vars(bypass)
+                or "low_rank" in vars(hook)):
+            return False
+        seen.add(id(hook))
+        adapter = hook.adapter
+        owner = {lora.LoRAAdapter: lora, lokr.LoKrAdapter: lokr}.get(type(adapter))
+        if (owner is None or adapter.is_conv
+                or {"h", "g", "bypass_forward", "supports_bypass"} & vars(adapter).keys()
+                or getattr(adapter.h, "__globals__", None) is not vars(owner)
+                or getattr(adapter.g, "__globals__", None) is not vars(base)
+                or not any(getattr(adapter.bypass_forward, "__globals__", None) is vars(mod)
+                           for mod in (base, owner))
+                or type(adapter.multiplier) not in (float, int)
+                or not isinstance(adapter.weights, (list, tuple))):
+            return False
+        weights = adapter.weights
+        if owner is lora:
+            if len(weights) != 6 or any(w is not None for w in weights[3:]):
+                return False
+            matrices = weights[:2]
+        else:
+            # Plain Core LoKr applies linear factors on the last dimension.
+            # Accept direct and decomposed factors, never Tucker or DoRA.
+            if len(weights) != 9 or any(w is not None for w in weights[7:]):
+                return False
+            matrices = []
+            for whole, pair in ((weights[0], weights[3:5]), (weights[1], weights[5:7])):
+                if whole is not None and any(w is not None for w in pair):
+                    return False
+                matrices.extend(pair if whole is None else (whole,))
+        alpha = weights[2]
+        if (any(type(w) is not torch.Tensor or w.ndim != 2 for w in matrices)
+                or (alpha is not None and type(alpha) not in (int, float)
+                    and not (type(alpha) is torch.Tensor and alpha.ndim == 0))):
+            return False
+        forward = hook.original_forward
+
+    producer = getattr(forward, "__func__", None)
+    return bool(seen and producer is type(projection).forward
+                and getattr(producer, "__module__", None) in ("comfy.ops", "torch.nn.modules.linear"))
+
+
 def ineligible_reason(block, args, state, previous, *, vdn=False):
     if not state.config.qkv_chunk_size:
         return "disabled"
@@ -141,7 +210,10 @@ def ineligible_reason(block, args, state, previous, *, vdn=False):
     # Reject monkey-patched/class-replaced producers before any projection.
     producer = getattr(attn.qkv_proj.forward, "__func__", None)
     if producer is None or producer.__module__ not in ("comfy.ops", "torch.nn.modules.linear"):
-        return "projection_owner"
+        # Only VDN's single projection pass can slice an audited bypass chain.
+        # Invoke the installed module, keeping every Core and VDN adapter active.
+        if not (vdn and state.config.sol_version == "sol_attn2" and _vdn_linear_lora_chain(projection)):
+            return "projection_owner"
     if vdn:
         return None
     checked = state.streamed_native_verified
