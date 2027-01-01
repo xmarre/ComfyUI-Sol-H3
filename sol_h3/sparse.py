@@ -368,7 +368,9 @@ def attention(q, k, v, prefix, config, state, dense_attention=None,
         key = (kernel.contract, key)
     calibrating = key not in state.sparse_verified
     gate_started = time.perf_counter() if calibrating else None
-    prefix_queries = min(q.shape[2], max(0, prefix - query_start))
+    # VDN local queries contain video only. Its sink is a K/V prefix,
+    # never a reason to exclude the first video queries from validation.
+    prefix_queries = min(q.shape[2], max(0, prefix - query_start)) if recompute_prefix_queries else 0
     if calibrating:
         from .memory_profile import mark, storage_bytes
         mark("arithmetic_gate_enter", q_rows=q.shape[2], kv_rows=k.shape[2])
@@ -450,6 +452,16 @@ def attention(q, k, v, prefix, config, state, dense_attention=None,
         mapped_neighbor_intervals=mapped_neighbor_intervals,
         **streamed_kwargs,
     )
+    if full4 and prefix_queries < q.shape[2]:
+        from .sol2 import repair_heads
+        # Invocation-local FP4 K/V can be released before BF16 correction.
+        if kv_workspace is None:
+            streamed_kwargs["prepared_kv"].clear()
+        repaired = repair_heads(q, k, v, out, prefix_queries, _dense_reference)
+        state.sol2_checked_heads += q.shape[1]
+        state.sol2_repaired_heads += repaired
+        if calibrating:
+            receipt["repaired_heads"] = repaired
     if calibrating:
         if samples:
             routed = ErrorAccumulator(q.device)
@@ -462,7 +474,7 @@ def attention(q, k, v, prefix, config, state, dense_attention=None,
                 raise RuntimeError(f"Sol-Attn2 sparse output check failed: {receipt}")
         state.sparse_verified.add(key)
         state.gates.append(receipt)
-    if prefix_queries and recompute_prefix_queries:
+    if prefix_queries:
         out[:, :prefix_queries] = _dense_reference(
             q[:, :, :prefix_queries], k, v, dense_attention, key_bias=key_bias
         )

@@ -58,3 +58,44 @@ class Full4:
                 packed = api._prepare(q, k, v, shape=shape, cache=prepared_kv)
             return api._launch(packed, self.beta, sink_tokens, api._output(packed),
                                origin=query_start // 64, neighbors=mapped_neighbor_intervals)
+
+
+def repair_heads(q, k, v, out, first, dense):
+    """Check each Q64 half tile and replace failing heads over the entire local domain.
+
+    Inputs are BHQD/BHKD, output is BQHD. No K/V gather, full score matrix
+    or full second output. The reference always sees the original BF16 K/V.
+    """
+    end = q.size(2)
+    if first >= end:
+        return 0
+    # Cover short tails and a partially backfilled first tile. Midpoints
+    # avoid systematically sampling only the first spatial token.
+    bounds = range(first // 64 * 64, end, 64)
+    rows = [(max(first, i) + min(end, i + 64)) // 2 for i in bounds]
+    ids = torch.tensor(rows, device=q.device, dtype=torch.long)
+    ref = dense(q.index_select(2, ids), k, v, None).float()
+    diff = out.index_select(1, ids).float().sub_(ref)
+    err = diff.square_().sum(-1)
+    power = ref.square().sum(-1).clamp_min_(1e-12)
+    # A head can fail locally even when its global RMS error is small.
+    bad = (~torch.isfinite(err) | ~torch.isfinite(power) | (err > 0.25**2 * power)).any(1)
+    bad |= err.sum(1) > 0.10**2 * power.sum(1)
+    failed = bad[0].tolist()
+    del ref, diff, err, power
+    # Group consecutive failures to avoid a launch per head when an entire
+    # domain needs repair. Keep the output scratch bounded to 1024 rows.
+    start = 0
+    while start < len(failed):
+        if not failed[start]:
+            start += 1
+            continue
+        stop = start + 1
+        while stop < len(failed) and failed[stop]:
+            stop += 1
+        for i in range(first, end, 1024):
+            j = min(i + 1024, end)
+            out[:, i:j, start:stop].copy_(dense(
+                q[:, start:stop, i:j], k[:, start:stop], v[:, start:stop], None))
+        start = stop
+    return sum(failed)

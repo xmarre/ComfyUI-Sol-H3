@@ -53,7 +53,8 @@ class Config:
                 "history_policy": "attention_backend_history_v1"}
         if self.sol_version == "sol_attn2":
             data.update(kernel_contract=SOL2_CONTRACT, sana_revision=SOL2_REVISION,
-                        threshold="fixed_beta", weighted_kernel_contract=CONTRACT,
+                        threshold="fixed_beta", head_repair="bf16-q64-rms10-peak25-v1",
+                        weighted_kernel_contract=CONTRACT,
                         weighted_sana_revision=REVISION)
         else:
             # Preserve the original serialized contract and history identity.

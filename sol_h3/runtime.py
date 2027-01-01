@@ -77,6 +77,8 @@ class Request:
     kernel: object = None
     sol2_kernel: object = None
     sol2_calls: int = 0
+    sol2_checked_heads: int = 0
+    sol2_repaired_heads: int = 0
     kernel_device: object = None
     partitioned_kernel_compile_calls: int = 0
     partitioned_kernel_compile_cache_hits: int = 0
@@ -120,6 +122,8 @@ class SamplingWrapper:
                         "sol_eligible_calls": state.eligible_calls,
                         "sol_backend": getattr(state.sol2_kernel or state.kernel, "backend_name", None),
                         "sol_attn2_calls": state.sol2_calls,
+                        "sol_attn2_checked_heads": state.sol2_checked_heads,
+                        "sol_attn2_repaired_heads": state.sol2_repaired_heads,
                         "sol_attn2_source_verified": state.sol2_kernel is not None,
                         "sol_original_backend": getattr(state.kernel, "backend_name", None),
                         "sol_source_tree_verified": getattr(state.sol2_kernel or state.kernel, "source_tree_verified", False),
@@ -801,6 +805,7 @@ class BlockPatch:
             if not warmup and config.sol_version == "sol":
                 vdn_provider_v4.grouped_kv_v1 = grouped_kv_execute
             vdn_provider_v4._vdn_readonly_query_contract_v1 = True
+            vdn_provider_v4._vdn_readonly_strided_value_v1 = True
             options[VDN_KEY_V4] = vdn_provider_v4
             if hasattr(previous, "attention_preprocess_v1"):
                 options[VDN_PREPROCESS_KEY] = vdn_preprocess

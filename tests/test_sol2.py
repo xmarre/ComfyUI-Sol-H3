@@ -78,7 +78,7 @@ def test_bridge(monkeypatch):
             if corrupt:
                 return torch.full_like(q, 9)
             return F.scaled_dot_product_attention(
-                *(x.transpose(1, 2) for x in (q, k, v))).transpose(1, 2) * 0.75
+                *(x.transpose(1, 2) for x in (q, k, v))).transpose(1, 2) * 0.95
 
     monkeypatch.setattr(sol2, "Full4", Stub)
     state = Request(CFG)
@@ -92,22 +92,26 @@ def test_bridge(monkeypatch):
         out = sparse.attention(q[:, :, start:start+128], k, v, 3, CFG, state,
                                query_start=start, kv_workspace=stream)
         ref = F.scaled_dot_product_attention(q[:, :, start:start+128], k, v).transpose(1, 2).contiguous()
-        ref[:, 0 if start else 3:] *= 0.75
+        ref[:, 0 if start else 3:] *= 0.95
         assert torch.equal(out, ref.flatten(2))
     assert calls[-1]["query_start"] == 128
     assert all(c["prepared_kv"] is stream.prepared_kv for c in calls[2:])
     assert calls[0]["prepared_kv"] is not stream.prepared_kv
     assert state.sol2_calls == 3 and len(state.gates) == 3
     assert state.kernel is None
-    assert [r["sample_rows"] for r in state.gates] == [128, 125, 3]
+    assert [r["sample_rows"] for r in state.gates] == [131, 125, 3]
     assert all(r["sample_all_selected"]["rel_l2"] == 0 for r in state.gates)
-    assert all(abs(r["sample_sparse"]["rel_l2"] - 0.25) < 0.01 for r in state.gates)
+    assert all(abs(r["sample_sparse"]["rel_l2"] - 0.05) < 0.01 for r in state.gates)
     corrupt = True
     failed = Request(CFG)
     monkeypatch.setattr(sparse, "GATE_QUERY_CHUNK_SIZE", 128)
-    with pytest.raises(RuntimeError, match="sparse output check failed"):
-        sparse.attention(q.repeat(1, 1, 4, 1), k, v, 3, CFG, failed)
-    assert not failed.sparse_verified and not failed.gates
+    expanded = q.repeat(1, 1, 4, 1)
+    for _ in range(2):
+        result = sparse.attention(expanded, k, v, 3, CFG, failed, recompute_prefix_queries=False)
+        expected = F.scaled_dot_product_attention(expanded, k, v).transpose(1, 2)
+        torch.testing.assert_close(result, expected.flatten(2), atol=0.005, rtol=0.01)
+    assert len(failed.gates) == 1
+    assert failed.sol2_repaired_heads == failed.sol2_checked_heads == 4
 
     def original(q, k, v, **kw):
         assert kw["key_bias"] is not None
@@ -212,3 +216,29 @@ def test_toolkit_discovery_and_policy(monkeypatch, tmp_path, caplog):
     assert "Using original SOL" in caplog.text
     monkeypatch.setenv("PATH", str(compiler.parent))
     assert runtime._resolve_compiler(CFG) is CFG
+
+
+def test_head_repair_preserves_good_heads_prefix_and_restricted_domain():
+    q = torch.zeros(1, 5, 2051, 128, dtype=torch.bfloat16)
+    k = torch.zeros(1, 5, 187, 128, dtype=q.dtype)
+    v = torch.ones_like(k)
+    out = torch.full((1, 2051, 5, 128), 0.96, dtype=q.dtype)
+    out[:, :65] = 9
+    out[:, 2049, 1] = 4
+    out[:, 65:, 2] = 0.8
+    out[:, 65:, 4] = float("nan")
+    saved = out.clone()
+    sizes = []
+
+    def dense(a, b, c, _):
+        assert b.shape[2] == c.shape[2] == 187
+        assert b.untyped_storage() is k.untyped_storage()
+        assert c.untyped_storage() is v.untyped_storage()
+        sizes.append(a.size(2))
+        return torch.ones_like(a).transpose(1, 2)
+
+    assert sol2.repair_heads(q, k, v, out, 65, dense) == 3
+    assert max(sizes) <= 1024
+    assert torch.equal(out[:, :65], saved[:, :65])
+    assert torch.equal(out[:, :, [0, 3]], saved[:, :, [0, 3]])
+    assert (out[:, 65:, [1, 2, 4]] == 1).all()
