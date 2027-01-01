@@ -1,5 +1,5 @@
 {
-  "contract": "sol-attn2-sm120a-full4-q128-mapped-v1",
+  "contract": "sol-attn2-sm120a-full4-q128-mapped-density-v2",
   "revision": "03bd0029455e1295cd9055352c7ea67bc2adfb9d",
   "source": "sana-sol-engine",
   "files": {
@@ -20,15 +20,15 @@
       "upstream_sha256": "34f5ca73844f78996ee2acb9af01fe9e4dc378b0f24eed9f11adb0c93a85d1a7"
     },
     "sm120/api.py": {
-      "packaged_sha256": "909467873c58beda33608d3b7e4b7e149b7f81760afd4e300bbf8b6eb2434937",
+      "packaged_sha256": "0288b5210b2b0b6ae075e3fe8cdd887b86e0af33f65d9e9398b8df5a3ae0b9ac",
       "upstream_sha256": "11415dd66bb3cf39116745bc2ee2df09a32c5fc7b0e5e599c32b52ffd181fd61"
     },
     "sm120/build.py": {
-      "packaged_sha256": "b37ea3bca3e93685ec6d80a013de61bf95e8736aceea3740127584fc6000d30c",
+      "packaged_sha256": "80631a4092fdaf429667f32138a8001be0cf296219047c534fcb15d3df1a6e03",
       "upstream_sha256": "0200e2dc994c7390575e7fa3afd8d31bc73a8274eac9859b91e196b7f7ed46cf"
     },
     "sm120/core.cu": {
-      "packaged_sha256": "31981fa21d6437190140ed6afbad25cb990048327e81985ca727a099cf7e2743",
+      "packaged_sha256": "562bae0233429deffa4a2ee43618584541e202c13d567e47cff8910e5b3c9a23",
       "upstream_sha256": "4ac27c1e553237229b0e1d596967fe2e638b9e3bf0e09bf8ab18c81b4e8d513f"
     },
     "sm120/dense_core.cu": {
@@ -40,7 +40,7 @@
       "upstream_sha256": "e8772e54d220482eeb560c783c96537319f92eecf5c8ca6fd1184184ea1991da"
     },
     "sm120/fragments.cuh": {
-      "packaged_sha256": "c2e0a248515acfa91f94e448ee6da2b6646033073480ad4d37ee53f8a0dbed5b",
+      "packaged_sha256": "8cab6c18d20dbb9d00c42bd3b9441ae4ef06bf794a45447537521949b47e720a",
       "upstream_sha256": "c2e0a248515acfa91f94e448ee6da2b6646033073480ad4d37ee53f8a0dbed5b"
     },
     "sm120/mma.cuh": {
@@ -54,6 +54,10 @@
     "sm120/prep.cu": {
       "packaged_sha256": "4c707de4386ebbe73c31643c134f1c59dcbdeaa4ec2866cdff6856ff038931a3",
       "upstream_sha256": "a4fd2450219113120034bf2d1ac6eb2dbf4c28fce1371f227cb4e16a74f8e527"
+    },
+    "sm120/routing.cuh": {
+      "packaged_sha256": "bbc5c11e21e0dd4c6853202eb589d60783ecf5cb8de6746b17d8ad99fea68db1",
+      "upstream_sha256": null
     }
   }
 }

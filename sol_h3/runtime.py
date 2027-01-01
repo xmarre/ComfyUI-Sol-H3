@@ -77,8 +77,6 @@ class Request:
     kernel: object = None
     sol2_kernel: object = None
     sol2_calls: int = 0
-    sol2_checked_heads: int = 0
-    sol2_repaired_heads: int = 0
     kernel_device: object = None
     partitioned_kernel_compile_calls: int = 0
     partitioned_kernel_compile_cache_hits: int = 0
@@ -122,8 +120,6 @@ class SamplingWrapper:
                         "sol_eligible_calls": state.eligible_calls,
                         "sol_backend": getattr(state.sol2_kernel or state.kernel, "backend_name", None),
                         "sol_attn2_calls": state.sol2_calls,
-                        "sol_attn2_checked_heads": state.sol2_checked_heads,
-                        "sol_attn2_repaired_heads": state.sol2_repaired_heads,
                         "sol_attn2_source_verified": state.sol2_kernel is not None,
                         "sol_original_backend": getattr(state.kernel, "backend_name", None),
                         "sol_source_tree_verified": getattr(state.sol2_kernel or state.kernel, "source_tree_verified", False),
@@ -901,7 +897,7 @@ def _resolve_compiler(config):
         if compiler is None:
             log.warning("Sol-H3: Sol-Attn2 requested but nvcc was not found. Using original SOL "
                         "with tau=%s. Set CUDA_HOME to the CUDA toolkit root and restart ComfyUI.", config.tau)
-            return replace(config, sol_version="sol", beta=1.35)
+            return replace(config, sol_version="sol", beta=1.35, min_density_pct=20)
         log.info("Sol-H3 Sol-Attn2 compiler=%s", compiler)
     return config
 
@@ -920,7 +916,8 @@ def install(model, config):
         saved = options[KEY]
         legacy = "sol_version" not in saved and "beta" not in saved
         old = Config(**{name: saved[name] for name in Config.__dataclass_fields__
-                        if not legacy or name not in ("sol_version", "beta")})
+                        if (not legacy or name not in ("sol_version", "beta"))
+                        and (name != "min_density_pct" or name in saved)})
         config = merge_config(old, config)
     cloned = model.clone()
     to = cloned.model_options["transformer_options"]

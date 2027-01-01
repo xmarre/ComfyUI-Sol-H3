@@ -1,4 +1,4 @@
-# Sol-H3 modification: native digests cover mapped routing and Q-only preparation.
+# Sol-H3 modification: native digests cover density, mapped routing and Q-only preparation.
 """CUDA-only build with an atomic, process-safe cache on Linux."""
 from functools import lru_cache
 import hashlib
@@ -9,9 +9,10 @@ from tempfile import TemporaryDirectory
 
 SOURCE = Path(__file__).resolve().parent
 NATIVE = {
-    "core.cu": "31981fa21d6437190140ed6afbad25cb990048327e81985ca727a099cf7e2743",
+    "routing.cuh": "bbc5c11e21e0dd4c6853202eb589d60783ecf5cb8de6746b17d8ad99fea68db1",
+    "core.cu": "562bae0233429deffa4a2ee43618584541e202c13d567e47cff8910e5b3c9a23",
     "dense_core.cu": "d34bf495b3f29ff52c4333a517e620f68c0fd2d57d0230585d0513651b8bedfe",
-    "fragments.cuh": "c2e0a248515acfa91f94e448ee6da2b6646033073480ad4d37ee53f8a0dbed5b",
+    "fragments.cuh": "8cab6c18d20dbb9d00c42bd3b9441ae4ef06bf794a45447537521949b47e720a",
     "mma.cuh": "19d1dfba6eaa0bb83fec8bcd07170c76fc06f861056e5999824fa117cbe06643",
     "packing.cuh": "b9f2cf0645bdf350888419727d0089bf58bb3c389b8c18df63b5de9653a4320c",
     "prep.cu": "4c707de4386ebbe73c31643c134f1c59dcbdeaa4ec2866cdff6856ff038931a3",

@@ -28,7 +28,7 @@ class Full4:
     source_tree_verified = True
     contract = SOL2_CONTRACT
 
-    def __init__(self, device, beta):
+    def __init__(self, device, beta, min_density_pct=20):
         from .sparse import KernelUnavailable
         if sys.platform != "linux" or torch.cuda.get_device_capability(device) != (12, 0):
             raise KernelUnavailable("Sol-Attn2 requires Linux/WSL2 SM120a")
@@ -40,6 +40,7 @@ class Full4:
             api.load()
         self.api = api
         self.beta = beta
+        self.min_density_pct = min_density_pct
 
     def prepare_kv(self, k, v):
         # The first Q launch populates this invocation-owned cache.
@@ -57,55 +58,5 @@ class Full4:
             with _MOMENTS_LOCK:
                 packed = api._prepare(q, k, v, shape=shape, cache=prepared_kv)
             return api._launch(packed, self.beta, sink_tokens, api._output(packed),
-                               origin=query_start // 64, neighbors=mapped_neighbor_intervals)
-
-
-def repair_heads(q, k, v, out, first, dense):
-    """Check each Q64 half tile and replace failing heads over the entire local domain.
-
-    Inputs are BHQD/BHKD, output is BQHD. No K/V gather, full score matrix
-    or full second output. The reference always sees the original BF16 K/V.
-    """
-    end = q.size(2)
-    if first >= end:
-        return 0
-    # Cover short tails and a partially backfilled first tile. Midpoints
-    # avoid systematically sampling only the first spatial token.
-    bad = torch.zeros(q.size(1), device=q.device, dtype=torch.bool)
-    totals = torch.zeros((2, q.size(1)), device=q.device, dtype=torch.float32)
-
-    def check(actual, target):
-        ref = target.float()
-        diff = actual.float() - ref
-        err = diff.square_().sum(-1)
-        power = ref.square().sum(-1).clamp_min_(1e-12)
-        # A head can fail locally even when its global RMS error is small.
-        bad.logical_or_((~torch.isfinite(err) | ~torch.isfinite(power)
-                         | (err > 0.25**2 * power)).any(1)[0])
-        totals[0].add_(err.sum(1)[0])
-        totals[1].add_(power.sum(1)[0])
-
-    for begin in range(first // 64 * 64, end, 64 * 1024):
-        base = torch.arange(begin, min(end, begin + 64 * 1024), 64, device=q.device)
-        ids = (base.clamp_min(first) + (base + 64).clamp_max(end)) // 2
-        check(out.index_select(1, ids), dense(q.index_select(2, ids), k, v, None))
-    # Use the same rule on first and repeated calls, independent of which
-    # layout happened to be qualified first.
-    bad.logical_or_(totals[0] > 0.10**2 * totals[1])
-    failed = bad.tolist()
-    # Group consecutive failures to avoid a launch per head when an entire
-    # domain needs repair. Keep the output scratch bounded to 1024 rows.
-    start = 0
-    while start < len(failed):
-        if not failed[start]:
-            start += 1
-            continue
-        stop = start + 1
-        while stop < len(failed) and failed[stop]:
-            stop += 1
-        for i in range(first, end, 1024):
-            j = min(i + 1024, end)
-            out[:, i:j, start:stop].copy_(dense(
-                q[:, start:stop, i:j], k[:, start:stop], v[:, start:stop], None))
-        start = stop
-    return sum(failed)
+                               origin=query_start // 64, neighbors=mapped_neighbor_intervals,
+                               min_density_pct=self.min_density_pct)

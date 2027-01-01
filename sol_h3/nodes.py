@@ -29,7 +29,9 @@ class SolH3Experimental:
                     "sol_version": (["sol", "sol_attn2"], {"default": "sol",
                         "tooltip": "sol_attn2 may introduce visible artifacts. It uses FP4 on Linux/WSL2 SM120 with nvcc. Weighted and partitioned routes retain SOL."}),
                     "beta": ("FLOAT", {"default": 1.35, "min": 0.0, "max": 4.0, "step": 0.05,
-                        "tooltip": "Sol-Attn2 only. Higher beta skips more blocks. tau controls original SOL only."})}}
+                        "tooltip": "Sol-Attn2 only. Higher beta skips more blocks up to the density limit. tau controls original SOL only."}),
+                    "min_density_pct": ("INT", {"default": 20, "min": 0, "max": 100,
+                        "tooltip": "Sol-Attn2 minimum percentage of non-prefix K64 blocks evaluated in full per head and group. 0 keeps fixed beta. Higher values increase FP4 work."})}}
 
     RETURN_TYPES = ("MODEL",)
     FUNCTION = "apply"
@@ -37,10 +39,11 @@ class SolH3Experimental:
     DESCRIPTION = "Approximate Sol-Attn through packaged Sana kernels on eligible SM120 H3/VDN calls. The default keeps the first full denoiser evaluation dense for conservative startup trajectory stability. dense_evaluations=0 is an aggressive speed opt-in: with Spectrum it can avoid one actual NFE, but it may cause visible startup temporal discontinuities. SOL kernel execution requires Linux/WSL2; unsupported calls fall back locally."
 
     def apply(self, model, exact_fusion=True, tau=1.0, dense_evaluations=1, dense_layers=2, qkv_chunk_size=4096,
-              sol_version="sol", beta=1.35):
+              sol_version="sol", beta=1.35, min_density_pct=20):
         from .runtime import install
         return (install(model, Config(exact_fusion, "sol", tau, dense_evaluations, dense_layers, qkv_chunk_size,
-                                      sol_version, beta if sol_version == "sol_attn2" else 1.35)),)
+                                      sol_version, beta if sol_version == "sol_attn2" else 1.35,
+                                      min_density_pct if sol_version == "sol_attn2" else 20)),)
 
 
 

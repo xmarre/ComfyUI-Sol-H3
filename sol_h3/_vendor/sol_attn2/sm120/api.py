@@ -42,7 +42,7 @@ def library(name):
     else:
         lib.configure.argtypes = []
         lib.configure.restype = integer
-        lib.run_core.argtypes = [ptr] * 11 + [integer] * 4 + [ctypes.c_float, integer, ptr, ptr]
+        lib.run_core.argtypes = [ptr] * 11 + [integer] * 4 + [ctypes.c_float, integer, integer, ptr, ptr]
         lib.run_core.restype = integer
     return lib
 
@@ -179,7 +179,10 @@ def _output(p):
     return torch.empty((1, p.tq, p.heads, 128), dtype=torch.bfloat16, device=p.q.device)
 
 
-def _launch(p, beta, prefix, out, state=None, *, origin=0, neighbors=None):
+def _launch(p, beta, prefix, out, state=None, *, origin=0, neighbors=None, min_density_pct=0):
+    # Sol-H3 passes the video quota by value on the current stream.
+    if type(min_density_pct) is not int or not 0 <= min_density_pct <= 100:
+        raise ValueError("min_density_pct must be an integer in [0, 100]")
     import torch
     stream = torch.cuda.current_stream(p.q.device).cuda_stream
     if state is None and (prefix + 63) // 64 >= (p.tk + 63) // 64:
@@ -193,7 +196,7 @@ def _launch(p, beta, prefix, out, state=None, *, origin=0, neighbors=None):
     tensors = (*p[:7], out)
     ptrs = (None,) * 3 if state is None else tuple(x.data_ptr() for x in state)
     rc = lib.run_core(*(x.data_ptr() for x in tensors), *ptrs, p.tq, p.tk, p.heads, prefix,
-                      float(beta), origin, None if neighbors is None else neighbors.data_ptr(), stream)
+                      float(beta), origin, min_density_pct, None if neighbors is None else neighbors.data_ptr(), stream)
     if rc:
         raise RuntimeError(f"SM120a Core launch error {rc}")
     return out

@@ -18,6 +18,7 @@ class Config:
     qkv_chunk_size: int = 4096
     sol_version: str = "sol"
     beta: float = 1.35
+    min_density_pct: int = 20
 
     def __post_init__(self):
         if self.backend not in {"inherit", "sol"}:
@@ -26,6 +27,8 @@ class Config:
             raise ValueError("Invalid SOL version or owner")
         if type(self.beta) not in (int, float) or not math.isfinite(self.beta) or not 0 <= self.beta <= 4:
             raise ValueError("beta must be finite and between 0 and 4")
+        if type(self.min_density_pct) is not int or not 0 <= self.min_density_pct <= 100:
+            raise ValueError("min_density_pct must be an integer between 0 and 100")
         if not math.isfinite(self.tau) or not 0 <= self.tau <= 3:
             raise ValueError("tau must be finite and between 0 and 3")
         for name in ("dense_evaluations", "dense_layers"):
@@ -53,12 +56,12 @@ class Config:
                 "history_policy": "attention_backend_history_v1"}
         if self.sol_version == "sol_attn2":
             data.update(kernel_contract=SOL2_CONTRACT, sana_revision=SOL2_REVISION,
-                        threshold="fixed_beta", head_repair="bf16-q64-rms10-peak25-v1",
+                        threshold="beta_with_group_floor",
                         weighted_kernel_contract=CONTRACT,
                         weighted_sana_revision=REVISION)
         else:
             # Preserve the original serialized contract and history identity.
-            del data["sol_version"], data["beta"]
+            del data["sol_version"], data["beta"], data["min_density_pct"]
         data["fingerprint"] = hashlib.sha256(
             json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         return data

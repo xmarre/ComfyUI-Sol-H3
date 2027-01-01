@@ -316,7 +316,7 @@ def attention(q, k, v, prefix, config, state, dense_attention=None,
             raise RuntimeError("Sol-Attn2 requires a Q128-aligned origin")
         if state.sol2_kernel is None:
             started = time.perf_counter()
-            state.sol2_kernel = Full4(q.device, config.beta)
+            state.sol2_kernel = Full4(q.device, config.beta, config.min_density_pct)
             state.kernel_device = q.device
             kernel_loader_s = time.perf_counter() - started
     elif state.kernel is None:
@@ -452,21 +452,8 @@ def attention(q, k, v, prefix, config, state, dense_attention=None,
         mapped_neighbor_intervals=mapped_neighbor_intervals,
         **streamed_kwargs,
     )
-    if full4 and prefix_queries < q.shape[2]:
-        from .sol2 import repair_heads
-        # Invocation-local FP4 K/V can be released before BF16 correction.
-        if kv_workspace is None:
-            streamed_kwargs["prepared_kv"].clear()
-        if calibrating and samples:
-            raw = ErrorAccumulator(q.device)
-            for lo, hi, ref in samples:
-                raw.add(out[:, lo:hi], ref)
-            receipt["sample_before_repair"] = _metrics_from_statistics(raw.statistics())
-        repaired = repair_heads(q, k, v, out, prefix_queries, _dense_reference)
-        state.sol2_checked_heads += q.shape[1]
-        state.sol2_repaired_heads += repaired
-        if calibrating:
-            receipt["repaired_heads"] = repaired
+    if full4 and kv_workspace is None:
+        streamed_kwargs["prepared_kv"].clear()
     if calibrating:
         if samples:
             routed = ErrorAccumulator(q.device)

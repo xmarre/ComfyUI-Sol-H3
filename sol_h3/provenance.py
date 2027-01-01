@@ -30,7 +30,7 @@ def _matches_packaged_hash(path, expected):
 
 
 SOL2_REVISION = "03bd0029455e1295cd9055352c7ea67bc2adfb9d"
-SOL2_CONTRACT = "sol-attn2-sm120a-full4-q128-mapped-v1"
+SOL2_CONTRACT = "sol-attn2-sm120a-full4-q128-mapped-density-v2"
 
 
 def verify_sol2_source():

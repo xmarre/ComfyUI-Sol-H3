@@ -1,6 +1,7 @@
 // SM120a Full4. Selection, approximation, smoothed exact attention and the
 // denominator run within one CTA per (Q128, head). No global route input.
 #include "fragments.cuh"
+#include "routing.cuh"
 
 namespace sol120 {
 
@@ -13,7 +14,7 @@ struct Args {
     int tq, tk, h, nq, nb, groups, sink;
     float beta, tail_delta;
     // Sol-H3: global Q origin for streamed calls and additive VDN K64 ranges.
-    int origin;
+    int origin, min_density_pct;
     const int *neighbors;
 };
 
@@ -60,14 +61,27 @@ __device__ __forceinline__ int route(Scratch &s, const Args &args, int group, in
                 hit=hit || (block>=p[0] && block<p[1]) ||
                     ((tile+1)*64<args.tq && block>=p[2] && block<p[3]);
             }
-            if (lane<4) s.flag[local]=hit;
+            if (lane<4) {
+                s.ids[local]=hit;
+                s.score[local]=score;
+            }
         }
     }
     __syncthreads();
     const int id=threadIdx.x;
+    // The global K prefix and group padding never contribute to the quota.
+    // All eight warps participate in the conditional CTA reduction.
+    int first=max(0,args.sink-start);
+    int end=min(128,args.nb-start);
+    int needed=minimum_blocks(first,end,args.min_density_pct);
+    bool hit=id<128 && s.ids[id];
+    if (needed>0) {
+        int selected_video=__syncthreads_count(hit && id>=first && id<end);
+        needed-=selected_video;
+    }
     if (warp<4) {
-        bool valid_k=start+id<args.nb;
-        bool hit=s.flag[id];
+        bool valid_k=id<end;
+        hit=hit || promote(s.score,s.ids,id,first,end,needed);
         unsigned selected=__ballot_sync(ACTIVE,valid_k && hit);
         unsigned keep=__ballot_sync(ACTIVE,valid_k && !hit);
         if (!lane) {
@@ -274,12 +288,12 @@ extern "C" int configure() {
 extern "C" int run_core(const uint8_t *q,const uint8_t *k,const uint8_t *v,const uint8_t *anchor,
                         const uint8_t *kc,const uint8_t *vc,const float2 *stats,sol120::BF *out,
                         uint32_t *words,float *basis,float *denom,int tq,int tk,int h,int prefix,
-                        float beta,int origin,const int *neighbors,cudaStream_t stream) {
+                        float beta,int origin,int min_density_pct,const int *neighbors,cudaStream_t stream) {
     int nq=(tq+127)/128,nb=(tk+63)/64,groups=(nb+127)/128;
     int tail=tk-64*(nb-1);
     float delta=(log2f(float(tail))-6.f)/sol120::SL2;
     sol120::Args args={q,k,v,anchor,kc,vc,stats,out,words,basis,denom,tq,tk,h,nq,nb,groups,
-                       (prefix+63)/64,beta,delta,origin,neighbors};
+                       (prefix+63)/64,beta,delta,origin,min_density_pct,neighbors};
     sol120::full4_core<<<dim3(nq,h),sol120::THREADS,sizeof(sol120::Scratch),stream>>>(args);
     return int(cudaGetLastError());
 }

@@ -16,7 +16,9 @@ struct alignas(128) Stage {
 struct alignas(128) Scratch {
     Stage tile[2];
     uint32_t smooth[WARPS][128][8];
-    int ids[128], flag[128];
+    // Sol-H3 reuses ids for initial hits until compaction.
+    int ids[128];
+    float score[128];
     unsigned bits[4], keep[4];
 };
 
