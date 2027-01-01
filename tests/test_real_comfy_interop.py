@@ -347,3 +347,127 @@ def test_real_modelpatcher_vdn_v4_object_patch_reaches_sol(monkeypatch):
         sol.unpatch_model(unpatch_weights=False)
         for handle in reversed(adapter_handles):
             handle.remove()
+
+
+def test_vdn_bounded_core_bypass_chain(monkeypatch):
+    monkeypatch.syspath_prepend(comfy_path)
+    import comfy.cli_args
+    comfy.cli_args.args.cpu = True
+    from comfy.weight_adapter import BypassForwardHook, LoRAAdapter
+    from sol_h3 import streamed
+
+    torch.manual_seed(47)
+    layer = torch.nn.Linear(32, 384, bias=False, dtype=torch.bfloat16)
+    x = torch.randn(259, 32, dtype=torch.bfloat16)
+    chain = []
+    with torch.inference_mode():
+        baseline = layer(x)
+        for scale in (.3, -.75):
+            adapter = LoRAAdapter(set(), (torch.randn(384, 4), torch.randn(4, 32), 2., None, None, None))
+            hook = BypassForwardHook(layer, adapter, scale)
+            hook.inject()
+            chain.append(hook)
+        assert streamed._vdn_linear_lora_chain(layer)
+        report = streamed.projection_owner_types(layer)
+        assert report["adapter"].endswith(".LoRAAdapter")
+        assert report["owner"].endswith(".BypassForwardHook")
+        assert all(isinstance(value, str) for value in report.values())
+        vdn_hook = None
+        if os.environ.get("VDN_EXPECT_BOUNDED") == "1":
+            monkeypatch.syspath_prepend(os.environ["VDN_PATH"])
+            from vdn_h3.apply import _PostForwardLoRA
+            vdn_hook = layer.register_forward_hook(_PostForwardLoRA([
+                (torch.randn(4, 32), torch.randn(384, 4), 0.125)]))
+            assert streamed._vdn_rowwise_post_hooks_supported(layer)
+        expected = layer(x)
+        assert not torch.equal(expected, baseline)
+        carriers = streamed.vdn_project_qkv(layer, x, 1, 128, 128)
+        assert torch.equal(torch.cat(carriers, dim=-1).flatten(1), expected)
+        assert layer.forward.__self__ is chain[-1]
+        with monkeypatch.context() as m:
+            m.setattr(chain[0], "original_forward", layer.forward)
+            assert not streamed._vdn_linear_lora_chain(layer)
+        with monkeypatch.context() as m:
+            m.setattr(chain[0].adapter, "h", lambda x, y: y.mean(0))
+            assert not streamed._vdn_linear_lora_chain(layer)
+        if vdn_hook is not None:
+            vdn_hook.remove()
+        for hook in reversed(chain):
+            hook.eject()
+        assert torch.equal(layer(x), baseline)
+
+
+@pytest.mark.parametrize("factorized", [False, True])
+def test_bounded_lokr_with_core_lora(monkeypatch, factorized):
+    monkeypatch.syspath_prepend(comfy_path)
+    import comfy.cli_args
+    comfy.cli_args.args.cpu = True
+    from comfy.weight_adapter import BypassForwardHook, LoRAAdapter, LoKrAdapter
+    from sol_h3 import streamed
+
+    torch.manual_seed(55)
+    layer = torch.nn.Linear(32, 384, bias=False, dtype=torch.bfloat16)
+    x = torch.randn(259, 32, dtype=torch.bfloat16)
+    w2 = (None, torch.randn(48, 4), torch.randn(4, 8)) if factorized else (torch.randn(48, 8), None, None)
+    weights = (torch.randn(8, 4), w2[0], 4., None, None, *w2[1:], None, None)
+    adapter = LoKrAdapter(set(), weights)
+    lora = LoRAAdapter(set(), (torch.randn(384, 4), torch.randn(4, 32), 2., None, None, None))
+    hooks = [BypassForwardHook(layer, a, .5) for a in (adapter, lora)]
+    with torch.inference_mode():
+        for hook in hooks:
+            hook.inject()
+        try:
+            assert streamed._vdn_linear_lora_chain(layer)
+            expected = layer(x)
+            actual = torch.cat(streamed.vdn_project_qkv(layer, x, 1, 128, 128), -1).flatten(1)
+            assert torch.equal(actual, expected)
+            for index in (7, 8):
+                bad = list(adapter.weights)
+                bad[index] = torch.ones(1)
+                with monkeypatch.context() as m:
+                    m.setattr(adapter, "weights", tuple(bad))
+                    assert not streamed._vdn_linear_lora_chain(layer)
+        finally:
+            for hook in reversed(hooks):
+                hook.eject()
+
+
+def test_flow_observer_preserves_mixed_precision_projection(monkeypatch):
+    import functools
+    monkeypatch.syspath_prepend(comfy_path)
+    import comfy.cli_args
+    comfy.cli_args.args.cpu = True
+    import comfy.ops
+    from comfy.weight_adapter import BypassForwardHook, LoRAAdapter
+    from sol_h3 import streamed
+
+    # Reproduce Flow's class-level operation counter and update_wrapper.
+    module = ModuleType("test.h3_flow_regenerate.lifecycle_trace")
+    exec("""
+def _adapter_calls(label):
+    def factory(original):
+        def wrapped(*args, **kwargs):
+            return original(*args, **kwargs)
+        return wrapped
+    return factory
+""", vars(module))
+    layer = comfy.ops.mixed_precision_ops().Linear(32, 384, bias=False)
+    layer.weight = torch.nn.Parameter(torch.randn(384, 32, dtype=torch.bfloat16))
+    adapter = LoRAAdapter(set(), (torch.randn(384, 4), torch.randn(4, 32), 2., None, None, None))
+    hook = BypassForwardHook(layer, adapter, .5)
+    wrapped = functools.update_wrapper(module._adapter_calls("lora")(LoRAAdapter.h), LoRAAdapter.h)
+    monkeypatch.setattr(LoRAAdapter, "h", wrapped)
+    with torch.inference_mode():
+        hook.inject()
+        try:
+            assert not streamed._vdn_linear_lora_chain(layer)
+            wrapped.__h3_lifecycle_wrapped__ = True
+            assert streamed._vdn_linear_lora_chain(layer)
+            x = torch.randn(259, 32, dtype=torch.bfloat16)
+            expected = layer(x)
+            actual = torch.cat(streamed.vdn_project_qkv(layer, x, 1, 128, 128), -1).flatten(1)
+            assert torch.equal(actual, expected)
+            wrapped.__wrapped__ = lambda *a: None
+            assert not streamed._vdn_linear_lora_chain(layer)
+        finally:
+            hook.eject()

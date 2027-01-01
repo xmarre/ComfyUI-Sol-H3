@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+import pytest
 import torch
 
 from sol_h3 import mapped_neighbors, runtime, sparse
@@ -43,8 +44,9 @@ def _summary(wire):
     )
 
 
-def test_v4_success_records_only_completed_request_owned_mapped_receipt(monkeypatch):
-    cfg = Config(exact=False, backend="sol", dense_evaluations=0, dense_layers=0)
+@pytest.mark.parametrize("version", ["sol", "sol_attn2"])
+def test_v4_success_records_only_completed_request_owned_mapped_receipt(monkeypatch, version):
+    cfg = Config(exact=False, backend="sol", dense_evaluations=0, dense_layers=0, sol_version=version)
     state = Request(cfg)
     wire = _wire()
     summary = _summary(wire)
@@ -89,6 +91,7 @@ def test_v4_success_records_only_completed_request_owned_mapped_receipt(monkeypa
         def block(args):
             provider = args["transformer_options"][VDN_KEY_V4]
             assert provider._vdn_readonly_query_contract_v1 is True
+            assert hasattr(provider, "grouped_kv_v1") == (version == "sol")
             got = provider(
                 lambda: (_ for _ in ()).throw(AssertionError("mapped success used native")),
                 q,
@@ -118,6 +121,7 @@ def test_v4_success_records_only_completed_request_owned_mapped_receipt(monkeypa
         assert len(receipts) == 1
         item = receipts[0]
         assert item[:3] == ("sol_h3", 0, "vdn_local_sol_mapped_v1")
+        assert item[3][10] == cfg.metadata()["kernel_contract"]
         assert (0, item[3]) in state.mapped_validated_receipts
         assert HistoryPolicy(cfg).accept_receipts(receipts) is True
 
