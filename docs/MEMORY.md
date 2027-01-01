@@ -171,6 +171,14 @@ hooks, projection pre-hooks, unknown projection post-hooks, global hooks and
 compiled module calls still fail closed. The special admission does not enable
 the native two-pass producer with hooks.
 
+With Sol-Attn2, the VDN producer also recognizes chains of Core's plain
+linear LoRA bypass hooks that end at the original projection. Each chunk
+runs the installed module and all its adapters in order. Unsupported adapters,
+DoRA scales, reshape overrides, arbitrary forward replacements and cycles
+retain the original projection. Chunked GEMMs and size-dependent adapter
+accumulation can change rounding and latency. Set `qkv_chunk_size=0` for
+a full-projection comparison.
+
 VDN forwards consume raw Q/K/V for their learned linear branch. With the
 cooperating VDN-H3-Plus bounded-projection API v1 installed, VDN's *native
 forward* can instead receive independent full-length BF16 Q/K/V carriers filled

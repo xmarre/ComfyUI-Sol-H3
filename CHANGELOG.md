@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.1.13
+
+- Recompute inaccurate FP4 heads in BF16 over the same attention domain. Support read-only packed V and bounded Core LoKr projections in grouped VDN.
+
+- Compare sampled sparse and all-selected FP4 outputs against the same dense rows. Report the first unsupported QKV projection owner.
+
+- Support bounded VDN QKV projection under plain Core linear LoRA bypass chains on the Sol-Attn2 path.
+
+- Add opt-in SM120a Sol-Attn2 for BF16 MiniMax-H3 with fixed beta, streamed packed K/V reuse, grouped VDN neighbor routing and separate backend telemetry. Weighted and partitioned calls retain their existing implementations.
+
 ## v0.1.12 — 2026-11-12
 
 - PR #44: add an opt-in experimental native Krea 2 Sol-Attn MODEL patch. FP16 routes through ComfyUI Kitchen without BF16 conversion; BF16 retains Sana CuTe. Preserve text-prefix protection, inherited dense owner, reference-image fallback and backend-scoped safety gates.
