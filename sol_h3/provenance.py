@@ -29,16 +29,28 @@ def _matches_packaged_hash(path, expected):
     return hashlib.sha256(data.replace(b'\r\n', b'\n')).hexdigest() == expected
 
 
+SOL2_REVISION = "03bd0029455e1295cd9055352c7ea67bc2adfb9d"
+SOL2_CONTRACT = "sol-attn2-sm120a-full4-q128-mapped-density-v2"
+
+
+def verify_sol2_source():
+    return _verify("sol2_manifest.json", "sol_attn2", SOL2_REVISION, SOL2_CONTRACT)
+
+
 def verify_source():
+    return _verify("sol_manifest.json", "sol_attn", REVISION, CONTRACT)
+
+
+def _verify(filename, package, revision, contract):
     root = Path(__file__).resolve().parent
-    manifest = json.loads((root / 'sol_manifest.json').read_text(encoding='utf-8'))
+    manifest = json.loads((root / filename).read_text(encoding='utf-8'))
     if (
-        manifest.get('revision') != REVISION
+        manifest.get('revision') != revision
         or manifest.get('source') != SOURCE
-        or manifest.get('contract') != CONTRACT
+        or manifest.get('contract') != contract
     ):
         raise RuntimeError('Packaged Sana source identity mismatch')
-    source = root / '_vendor' / 'sol_attn'
+    source = root / '_vendor' / package
     actual = {_manifest_name(p, source) for p in source.rglob('*')
               if p.is_file() and '__pycache__' not in p.parts and p.suffix != '.pyc'}
     expected = set(manifest['files'])
